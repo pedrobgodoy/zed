@@ -22,7 +22,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use util::command::new_smol_command;
 use workspace::Workspace;
@@ -431,6 +431,7 @@ impl AutoUpdater {
         set_status: impl Fn(&str, &mut AsyncApp) + Send + 'static,
         cx: &mut AsyncApp,
     ) -> Result<PathBuf> {
+        let total_start = Instant::now();
         let this = cx.update(|cx| {
             cx.default_global::<GlobalAutoUpdate>()
                 .0
@@ -439,6 +440,7 @@ impl AutoUpdater {
         })?;
 
         set_status("Fetching remote server release", cx);
+        let start = Instant::now();
         let release = Self::get_release_asset(
             &this,
             release_channel,
@@ -449,6 +451,10 @@ impl AutoUpdater {
             cx,
         )
         .await?;
+        log::info!(
+            "[WSL TIMING] get_release_asset (HTTP request): {:?}",
+            start.elapsed()
+        );
 
         let servers_dir = paths::remote_servers_dir();
         let channel_dir = servers_dir.join(release_channel.dev_name());
@@ -464,9 +470,22 @@ impl AutoUpdater {
                 release.version
             );
             set_status("Downloading remote server", cx);
+            let start = Instant::now();
             download_remote_server_binary(&version_path, release, client).await?;
+            log::info!(
+                "[WSL TIMING] download_remote_server_binary (file download): {:?}",
+                start.elapsed()
+            );
+        } else {
+            log::info!(
+                "[WSL TIMING] download_remote_server_release: binary already cached locally"
+            );
         }
 
+        log::info!(
+            "[WSL TIMING] download_remote_server_release total: {:?}",
+            total_start.elapsed()
+        );
         Ok(version_path)
     }
 

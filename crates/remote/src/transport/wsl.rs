@@ -164,6 +164,8 @@ impl WslRemoteConnection {
         version: Version,
         cx: &mut AsyncApp,
     ) -> Result<Arc<RelPath>> {
+        let total_start = Instant::now();
+
         let version_str = match release_channel {
             ReleaseChannel::Dev => "build".to_string(),
             _ => version.to_string(),
@@ -181,15 +183,23 @@ impl WslRemoteConnection {
         if let Some(parent) = dst_path.parent() {
             let parent = parent.display(PathStyle::Posix);
             let mkdir = self.shell_kind.prepend_command_prefix("mkdir");
+            let start = Instant::now();
             self.run_wsl_command(&mkdir, &["-p", &parent])
                 .await
                 .map_err(|e| anyhow!("Failed to create directory: {}", e))?;
+            log::info!("[WSL TIMING] mkdir: {:?}", start.elapsed());
         }
 
+        let start = Instant::now();
         let binary_exists_on_server = self
             .run_wsl_command(&dst_path.display(PathStyle::Posix), &["version"])
             .await
             .is_ok();
+        log::info!(
+            "[WSL TIMING] version check: {:?} (exists: {})",
+            start.elapsed(),
+            binary_exists_on_server
+        );
 
         #[cfg(any(debug_assertions, feature = "build-remote-server-binary"))]
         if let Some(remote_server_path) = super::build_remote_server_from_source(
@@ -212,10 +222,18 @@ impl WslRemoteConnection {
                 .await?;
             self.extract_and_install(&tmp_path, &dst_path, delegate, cx)
                 .await?;
+            log::info!(
+                "[WSL TIMING] ensure_server_binary total (from source): {:?}",
+                total_start.elapsed()
+            );
             return Ok(dst_path);
         }
 
         if binary_exists_on_server {
+            log::info!(
+                "[WSL TIMING] ensure_server_binary total (already exists): {:?}",
+                total_start.elapsed()
+            );
             return Ok(dst_path);
         }
 
@@ -224,9 +242,14 @@ impl WslRemoteConnection {
             _ => Some(cx.update(|cx| AppVersion::global(cx))),
         };
 
+        let start = Instant::now();
         let src_path = delegate
             .download_server_binary_locally(self.platform, release_channel, wanted_version, cx)
             .await?;
+        log::info!(
+            "[WSL TIMING] download_server_binary_locally: {:?}",
+            start.elapsed()
+        );
 
         let tmp_path = format!(
             "{}.{}.gz",
@@ -239,6 +262,10 @@ impl WslRemoteConnection {
         self.extract_and_install(&tmp_path, &dst_path, delegate, cx)
             .await?;
 
+        log::info!(
+            "[WSL TIMING] ensure_server_binary total: {:?}",
+            total_start.elapsed()
+        );
         Ok(dst_path)
     }
 
@@ -249,17 +276,19 @@ impl WslRemoteConnection {
         delegate: &Arc<dyn RemoteClientDelegate>,
         cx: &mut AsyncApp,
     ) -> Result<()> {
+        let upload_start = Instant::now();
         delegate.set_status(Some("Uploading remote server"), cx);
 
         if let Some(parent) = dst_path.parent() {
             let parent = parent.display(PathStyle::Posix);
             let mkdir = self.shell_kind.prepend_command_prefix("mkdir");
+            let start = Instant::now();
             self.run_wsl_command(&mkdir, &["-p", &parent])
                 .await
                 .context("Failed to create directory when uploading file")?;
+            log::info!("[WSL TIMING] upload_file mkdir: {:?}", start.elapsed());
         }
 
-        let t0 = Instant::now();
         let src_stat = fs::metadata(&src_path)
             .await
             .with_context(|| format!("source path does not exist: {}", src_path.display()))?;
@@ -270,7 +299,14 @@ impl WslRemoteConnection {
             size / 1024
         );
 
+        let start = Instant::now();
         let src_path_in_wsl = self.windows_path_to_wsl_path(src_path).await?;
+        log::info!(
+            "[WSL TIMING] wslpath conversion: {:?}",
+            start.elapsed()
+        );
+
+        let start = Instant::now();
         let cp = self.shell_kind.prepend_command_prefix("cp");
         self.run_wsl_command(
             &cp,
@@ -286,8 +322,9 @@ impl WslRemoteConnection {
                 e
             )
         })?;
+        log::info!("[WSL TIMING] cp to WSL: {:?}", start.elapsed());
 
-        log::info!("uploaded remote server in {:?}", t0.elapsed());
+        log::info!("[WSL TIMING] upload_file total: {:?}", upload_start.elapsed());
         Ok(())
     }
 
@@ -298,6 +335,7 @@ impl WslRemoteConnection {
         delegate: &Arc<dyn RemoteClientDelegate>,
         cx: &mut AsyncApp,
     ) -> Result<()> {
+        let start = Instant::now();
         delegate.set_status(Some("Extracting remote server"), cx);
 
         let tmp_path_str = tmp_path.display(PathStyle::Posix);
@@ -320,6 +358,10 @@ impl WslRemoteConnection {
         self.run_wsl_command("sh", &["-c", &script])
             .await
             .map_err(|e| anyhow!("Failed to extract server binary: {}", e))?;
+        log::info!(
+            "[WSL TIMING] extract_and_install (gunzip+chmod+mv): {:?}",
+            start.elapsed()
+        );
         Ok(())
     }
 }
